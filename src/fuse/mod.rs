@@ -1,9 +1,9 @@
 
 
-pub mod filesystem;
+pub mod fs;
 pub mod generator;
 pub mod inode;
 
-pub use filesystem::HdFileSystem;
+pub use fs::HdFileSystem;
 pub use generator::{FillerGenerator, Generator};
 
