@@ -87,6 +87,8 @@ fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(&args.mount)?;
     }
 
+    let fsname = format!("hdmaster:{}", args.base.display());
+
     let filesystem = Arc::new(
         HdFileSystem::new(args.base, FillerGenerator)
     );
@@ -95,16 +97,9 @@ fn main() -> anyhow::Result<()> {
         Server::new(filesystem)
     );
 
-    // let mut session = FuseSession::new(
-    //     &args.mount,
-    //     "hdmaster",
-    //     "",
-    //     false,
-    // )?;
-
     let mut session = FuseSession::new_with_autounmount(
         &args.mount,
-        "hdmaster",
+        &fsname,
         "",
         false,
         true,
