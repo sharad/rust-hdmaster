@@ -273,6 +273,7 @@ where
         Option<Self::Handle>,
         OpenOptions,
     )> {
+        eprintln!("HDMASTER: opendir inode={}", inode);
         if inode != ROOT_INODE {
             return Err(Self::not_directory());
         }
@@ -292,18 +293,23 @@ where
         offset: u64,
         add_entry: &mut dyn FnMut(DirEntry<'_>) -> io::Result<usize>,
     ) -> io::Result<()> {
+        eprintln!(
+            "HDMASTER: readdir called: inode={}, offset={}",
+            inode, offset
+        );
+
         if inode != ROOT_INODE {
             return Err(Self::not_directory());
         }
 
-        let entries: &[(u64, &[u8], u64)] = &[
-            (1_u64, b".", ROOT_INODE),
-            (2_u64, b"..", ROOT_INODE),
-            (3_u64, b"key", KEY_INODE),
-            (4_u64, b"pub", PUB_INODE),
+        let entries: &[(u64, &[u8], u64, u32)] = &[
+            (1, b".",  ROOT_INODE, libc::DT_DIR as u32),
+            (2, b"..", ROOT_INODE, libc::DT_DIR as u32),
+            (3, b"key", KEY_INODE,  libc::DT_REG as u32),
+            (4, b"pub", PUB_INODE,  libc::DT_REG as u32),
         ];
 
-        for (entry_offset, name, inode) in entries {
+        for (entry_offset, name, inode, type_) in entries {
             if *entry_offset <= offset {
                 continue;
             }
@@ -311,7 +317,7 @@ where
             let entry = DirEntry {
                 ino: *inode,
                 offset: *entry_offset,
-                type_: libc::DT_REG as u32,
+                type_: *type_,
                 name,
             };
 
@@ -320,6 +326,110 @@ where
 
         Ok(())
     }
+
+    fn readdirplus(
+        &self,
+        _ctx: &Context,
+        inode: Self::Inode,
+        _handle: Self::Handle,
+        _size: u32,
+        offset: u64,
+        add_entry: &mut dyn FnMut(
+            DirEntry<'_>,
+            Entry,
+        ) -> io::Result<usize>,
+    ) -> io::Result<()> {
+        eprintln!(
+            "HDMASTER: readdirplus called: inode={}, offset={}",
+            inode, offset
+        );
+
+        if inode != ROOT_INODE {
+            return Err(Self::not_directory());
+        }
+
+        let entries: &[(u64, &[u8], u64, u32)] = &[
+            (1, b".",  ROOT_INODE, libc::DT_DIR as u32),
+            (2, b"..", ROOT_INODE, libc::DT_DIR as u32),
+            (3, b"key", KEY_INODE,  libc::DT_REG as u32),
+            (4, b"pub", PUB_INODE,  libc::DT_REG as u32),
+        ];
+
+        for (entry_offset, name, inode, type_) in entries {
+            if *entry_offset <= offset {
+                continue;
+            }
+
+            let attr = match *inode {
+                ROOT_INODE => Self::root_attr(),
+
+                KEY_INODE | PUB_INODE => {
+                    let content = self.file_content(*inode);
+                    Self::file_attr(*inode, content.len() as u64)
+                }
+
+                _ => return Err(Self::not_found()),
+            };
+
+            let dir_entry = DirEntry {
+                ino: *inode,
+                offset: *entry_offset,
+                type_: *type_,
+                name,
+            };
+
+            let entry = Self::entry(*inode, attr);
+
+            add_entry(dir_entry, entry)?;
+        }
+
+        Ok(())
+    }
+
+
+    // fn readdir(
+    //     &self,
+    //     _ctx: &Context,
+    //     inode: Self::Inode,
+    //     _handle: Self::Handle,
+    //     _size: u32,
+    //     offset: u64,
+    //     add_entry: &mut dyn FnMut(DirEntry<'_>) -> io::Result<usize>,
+    // ) -> io::Result<()> {
+
+    //     eprintln!(
+    //         "HDMASTER: readdir called: inode={}, offset={}",
+    //         inode, offset
+    //     );
+
+    //     if inode != ROOT_INODE {
+    //         return Err(Self::not_directory());
+    //     }
+
+    //     let entries: &[(u64, &[u8], u64, u32)] = &[
+    //         (1, b".",  ROOT_INODE, libc::DT_DIR as u32),
+    //         (2, b"..", ROOT_INODE, libc::DT_DIR as u32),
+    //         (3, b"key", KEY_INODE,  libc::DT_REG as u32),
+    //         (4, b"pub", PUB_INODE,  libc::DT_REG as u32),
+    //     ];
+
+    //     for (entry_offset, name, inode, type_) in entries {
+    //         if *entry_offset <= offset {
+    //             continue;
+    //         }
+
+    //         let entry = DirEntry {
+    //             ino: *inode,
+    //             offset: *entry_offset,
+    //             type_: *type_,
+    //             name,
+    //         };
+
+    //         add_entry(entry)?;
+    //     }
+
+    //     Ok(())
+    // }
 
     fn statfs(
         &self,
@@ -366,5 +476,3 @@ where
         )
     }
 }
-
-
