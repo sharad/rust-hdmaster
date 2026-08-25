@@ -95,11 +95,19 @@ fn main() -> anyhow::Result<()> {
         Server::new(filesystem)
     );
 
-    let mut session = FuseSession::new(
+    // let mut session = FuseSession::new(
+    //     &args.mount,
+    //     "hdmaster",
+    //     "",
+    //     false,
+    // )?;
+
+    let mut session = FuseSession::new_with_autounmount(
         &args.mount,
         "hdmaster",
         "",
         false,
+        true,
     )?;
     session.set_allow_other(false);
     session.mount()?;
