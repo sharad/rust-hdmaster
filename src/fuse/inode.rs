@@ -1,12 +1,15 @@
-use fuser::INodeNo;
-use std::hash::{Hash, Hasher};
-use std::path::Path;
 
-pub const ROOT_INO: INodeNo = INodeNo(1);
 
-pub fn inode_for_path(path: &Path) -> INodeNo {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    path.to_string_lossy().hash(&mut h);
-    let n = h.finish();
-    INodeNo(if n == 0 { 2 } else { n })
+
+pub const ROOT_INODE: u64 = 1;
+pub const KEY_INODE: u64 = 2;
+pub const PUB_INODE: u64 = 3;
+
+pub fn inode_for_name(name: &str) -> Option<u64> {
+    match name {
+        "key" => Some(KEY_INODE),
+        "pub" => Some(PUB_INODE),
+        _ => None,
+    }
 }
+

@@ -1,5 +1,9 @@
-pub mod backing;
-pub mod fs;
+
+
+pub mod filesystem;
+pub mod generator;
 pub mod inode;
-pub mod vfs;
-pub use fs::{FillerGenerator, HdFuse, VirtualGenerator};
+
+pub use filesystem::HdFileSystem;
+pub use generator::{FillerGenerator, Generator};
+

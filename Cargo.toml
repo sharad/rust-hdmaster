@@ -25,7 +25,7 @@ tempfile = "3"
 thiserror = "2"
 zeroize = { version = "1", features = ["derive"] }
 
-fuser = "0.18"
+# fuser = "0.18"
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "macros",
@@ -33,6 +33,8 @@ tokio = { version = "1", features = [
     "sync",
     "io-util",
 ] }
-async-trait = "0.1"
+# async-trait = "0.1"
+
+fuse-backend-rs = "0.14"
 libc = "0.2"
 

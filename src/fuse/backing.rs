@@ -1,122 +1,167 @@
-use crate::{HdError, Result};
-use async_trait::async_trait;
+
+
+
 use std::{
-    fs::Metadata,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
-use tokio::fs;
 
-#[derive(Debug, Clone)]
-pub struct DirEntryInfo {
-    pub name: String,
-    pub metadata: Metadata,
-}
-
-#[async_trait]
-pub trait BackingStore: Send + Sync {
-    async fn metadata(&self, path: &Path) -> Result<Metadata>;
-    async fn read(&self, path: &Path) -> Result<Vec<u8>>;
-    async fn read_range(&self, path: &Path, offset: u64, size: usize) -> Result<Vec<u8>>;
-    async fn write(&self, path: &Path, offset: u64, data: &[u8]) -> Result<usize>;
-    async fn create(&self, path: &Path, mode: u32) -> Result<()>;
-    async fn mkdir(&self, path: &Path, mode: u32) -> Result<()>;
-    async fn remove_file(&self, path: &Path) -> Result<()>;
-    async fn remove_dir(&self, path: &Path) -> Result<()>;
-    async fn rename(&self, old: &Path, new: &Path) -> Result<()>;
-    async fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>>;
-    fn real_path(&self, path: &Path) -> PathBuf;
-}
-
-pub struct LocalBackingStore {
+pub struct BackingStore {
     root: PathBuf,
 }
-impl LocalBackingStore {
+
+impl BackingStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-    fn resolve(&self, path: &Path) -> PathBuf {
-        let rel = path.strip_prefix("/").unwrap_or(path);
-        self.root.join(rel)
-    }
-    fn reject_reserved(path: &Path) -> Result<()> {
-        match path.file_name().and_then(|x| x.to_str()) {
-            Some("key") | Some("pub") => {
-                Err(HdError::Unsupported("reserved virtual file name".into()))
-            }
-            _ => Ok(()),
+        Self {
+            root: root.into(),
         }
     }
-}
-#[async_trait]
-impl BackingStore for LocalBackingStore {
-    async fn metadata(&self, path: &Path) -> Result<Metadata> {
-        Ok(fs::metadata(self.resolve(path)).await?)
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
-    async fn read(&self, path: &Path) -> Result<Vec<u8>> {
-        Self::reject_reserved(path)?;
-        Ok(fs::read(self.resolve(path)).await?)
+
+    pub fn resolve(&self, path: &Path) -> PathBuf {
+        let relative = path.strip_prefix("/").unwrap_or(path);
+        self.root.join(relative)
     }
-    async fn read_range(&self, path: &Path, offset: u64, size: usize) -> Result<Vec<u8>> {
-        Self::reject_reserved(path)?;
-        use tokio::io::{AsyncReadExt, AsyncSeekExt};
-        let mut f = fs::File::open(self.resolve(path)).await?;
-        f.seek(std::io::SeekFrom::Start(offset)).await?;
-        let mut b = vec![0; size];
-        let n = f.read(&mut b).await?;
-        b.truncate(n);
-        Ok(b)
+
+    pub fn metadata(&self, path: &Path) -> std::io::Result<Metadata> {
+        fs::metadata(self.resolve(path))
     }
-    async fn write(&self, path: &Path, offset: u64, data: &[u8]) -> Result<usize> {
-        Self::reject_reserved(path)?;
-        use tokio::io::{AsyncSeekExt, AsyncWriteExt};
-        let mut f = fs::OpenOptions::new()
+
+    pub fn read_range(
+        &self,
+        path: &Path,
+        offset: u64,
+        size: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        let mut file = File::open(self.resolve(path))?;
+
+        file.seek(SeekFrom::Start(offset))?;
+
+        let mut data = vec![0u8; size];
+        let n = file.read(&mut data)?;
+
+        data.truncate(n);
+
+        Ok(data)
+    }
+
+    pub fn write(
+        &self,
+        path: &Path,
+        offset: u64,
+        data: &[u8],
+    ) -> std::io::Result<usize> {
+        let mut file = OpenOptions::new()
             .write(true)
-            .open(self.resolve(path))
-            .await?;
-        f.seek(std::io::SeekFrom::Start(offset)).await?;
-        f.write(data).await.map_err(Into::into)
+            .open(self.resolve(path))?;
+
+        file.seek(SeekFrom::Start(offset))?;
+
+        file.write(data)
     }
-    async fn create(&self, path: &Path, _mode: u32) -> Result<()> {
-        Self::reject_reserved(path)?;
-        fs::OpenOptions::new()
+
+    pub fn create(
+        &self,
+        path: &Path,
+        mode: u32,
+    ) -> std::io::Result<()> {
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(self.resolve(path))
-            .await?;
+            .open(self.resolve(path))?;
+
+        set_mode(&file, mode)?;
+
         Ok(())
     }
-    async fn mkdir(&self, path: &Path, _mode: u32) -> Result<()> {
-        Self::reject_reserved(path)?;
-        fs::create_dir(self.resolve(path)).await?;
+
+    pub fn mkdir(
+        &self,
+        path: &Path,
+        mode: u32,
+    ) -> std::io::Result<()> {
+        fs::create_dir(self.resolve(path))?;
+
+        set_path_mode(&self.resolve(path), mode)?;
+
         Ok(())
     }
-    async fn remove_file(&self, path: &Path) -> Result<()> {
-        Self::reject_reserved(path)?;
-        fs::remove_file(self.resolve(path)).await?;
-        Ok(())
+
+    pub fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        fs::remove_file(self.resolve(path))
     }
-    async fn remove_dir(&self, path: &Path) -> Result<()> {
-        Self::reject_reserved(path)?;
-        fs::remove_dir(self.resolve(path)).await?;
-        Ok(())
+
+    pub fn remove_dir(&self, path: &Path) -> std::io::Result<()> {
+        fs::remove_dir(self.resolve(path))
     }
-    async fn rename(&self, old: &Path, new: &Path) -> Result<()> {
-        Self::reject_reserved(old)?;
-        Self::reject_reserved(new)?;
-        fs::rename(self.resolve(old), self.resolve(new)).await?;
-        Ok(())
+
+    pub fn rename(
+        &self,
+        old: &Path,
+        new: &Path,
+    ) -> std::io::Result<()> {
+        fs::rename(
+            self.resolve(old),
+            self.resolve(new),
+        )
     }
-    async fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>> {
-        let mut rd = fs::read_dir(self.resolve(path)).await?;
-        let mut out = Vec::new();
-        while let Some(e) = rd.next_entry().await? {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let md = e.metadata().await?;
-            out.push(DirEntryInfo { name, metadata: md });
+
+    pub fn read_dir(
+        &self,
+        path: &Path,
+    ) -> std::io::Result<Vec<(String, Metadata)>> {
+        let mut entries = Vec::new();
+
+        for entry in fs::read_dir(self.resolve(path))? {
+            let entry = entry?;
+
+            let name = entry
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
+
+            let metadata = entry.metadata()?;
+
+            entries.push((name, metadata));
         }
-        Ok(out)
-    }
-    fn real_path(&self, path: &Path) -> PathBuf {
-        self.resolve(path)
+
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        Ok(entries)
     }
 }
+
+#[cfg(unix)]
+fn set_mode(file: &File, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    file.set_permissions(
+        fs::Permissions::from_mode(mode & 0o7777)
+    )
+}
+
+#[cfg(not(unix))]
+fn set_mode(_file: &File, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_path_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(
+        path,
+        fs::Permissions::from_mode(mode & 0o7777),
+    )
+}
+
+#[cfg(not(unix))]
+fn set_path_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+

@@ -1,3 +1,5 @@
+
+
 use std::ffi::OsStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,7 +16,10 @@ impl VirtualFile {
             _ => None,
         }
     }
+
     pub fn is_name(name: &OsStr) -> bool {
         Self::from_name(name).is_some()
     }
 }
+
+

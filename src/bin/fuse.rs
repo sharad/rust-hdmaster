@@ -1,54 +1,122 @@
 
 
 
-use clap::Parser;
-
-use rust_hdmaster::fuse::{
-    backing::LocalBackingStore,
-    FillerGenerator,
-    HdFuse,
+use std::{
+    path::PathBuf,
+    sync::Arc,
 };
 
-use std::path::PathBuf;
+use clap::Parser;
 
-#[derive(Parser, Debug)]
+// use fuse_backend_rs::{
+//     api::server::Server,
+//     transport::{
+//         fusedev::{FuseChannel, FuseSession},
+//         Writer,
+//     },
+// };
+
+
+use fuse_backend_rs::{
+    api::server::Server,
+    transport::{FuseChannel, FuseSession, Writer},
+};
+
+use rust_hdmaster::fuse::{
+    FillerGenerator,
+    HdFileSystem,
+};
+
+#[derive(Debug, Parser)]
+#[command(name = "fuse")]
+#[command(about = "HDMaster FUSE filesystem")]
 struct Args {
-    #[arg(long)]
-    base: PathBuf,
-
     #[arg(long)]
     mount: PathBuf,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+struct FuseServer {
+    server: Arc<Server<Arc<HdFileSystem<FillerGenerator>>>>,
+    channel: FuseChannel,
+}
+
+impl FuseServer {
+    fn run(&mut self) -> std::io::Result<()> {
+        loop {
+            let request = self
+                .channel
+                .get_request()
+                .map_err(|_| {
+                    std::io::Error::from_raw_os_error(libc::EINVAL)
+                })?;
+
+            let Some((reader, writer)) = request else {
+                break;
+            };
+
+            match self.server.handle_message(
+                reader,
+                Writer::FuseDev(writer),
+                None,
+                None,
+            ) {
+                Ok(_) => {}
+
+                Err(fuse_backend_rs::Error::EncodeMessage(err))
+                    if err.raw_os_error() == Some(libc::EBADF) =>
+                {
+                    break;
+                }
+
+                Err(err) => {
+                    eprintln!("FUSE request failed: {err:?}");
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    let backing = LocalBackingStore::new(args.base);
+    if !args.mount.exists() {
+        std::fs::create_dir_all(&args.mount)?;
+    }
 
-    let generator = FillerGenerator;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-
-    let filesystem = HdFuse::new(
-        backing,
-        generator,
-        runtime,
+    let filesystem = Arc::new(
+        HdFileSystem::new(FillerGenerator)
     );
 
-    let mut options = fuser::Config::default();
+    let server = Arc::new(
+        Server::new(filesystem)
+    );
 
-    options.mount_options = vec![
-        fuser::MountOption::FSName("hdmaster".to_string()),
-        fuser::MountOption::AutoUnmount,
-    ];
-
-    fuser::mount(
-        filesystem,
-        args.mount,
-        &options,
+    let mut session = FuseSession::new(
+        &args.mount,
+        "hdmaster",
+        "",
+        false,
     )?;
+    session.set_allow_other(false);
+    session.mount()?;
+
+    let channel = session.new_channel()?;
+
+    let mut fuse_server = FuseServer {
+        server,
+        channel,
+    };
+
+    println!(
+        "hdmaster FUSE mounted at {}",
+        args.mount.display()
+    );
+
+    fuse_server.run()?;
+
+    session.umount()?;
 
     Ok(())
 }
