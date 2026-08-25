@@ -23,6 +23,7 @@ use fuse_backend_rs::{
 };
 
 use rust_hdmaster::fuse::{
+    BackingStore,
     FillerGenerator,
     HdFileSystem,
 };
@@ -90,7 +91,10 @@ fn main() -> anyhow::Result<()> {
     let fsname = format!("hdmaster:{}", args.base.display());
 
     let filesystem = Arc::new(
-        HdFileSystem::new(args.base, FillerGenerator)
+        HdFileSystem::new(
+            BackingStore::new(args.base),
+            FillerGenerator
+        )
     );
 
     let server = Arc::new(

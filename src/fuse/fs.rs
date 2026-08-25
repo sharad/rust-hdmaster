@@ -27,6 +27,7 @@ use fuse_backend_rs::{
 
 use crate::fuse::{
     generator::Generator,
+    backing::BackingStore,
     inode::{
         inode_for_name,
         KEY_INODE,
@@ -39,7 +40,7 @@ use crate::fuse::{
 
 
 pub struct HdFileSystem<G> {
-    base_dir: PathBuf,
+    backing: BackingStore,
     generator: G,
 }
 
@@ -47,9 +48,9 @@ impl<G> HdFileSystem<G>
 where
     G: Generator,
 {
-    pub fn new(base_dir: PathBuf, generator: G) -> Self {
+    pub fn new(backing: BackingStore, generator: G) -> Self {
         Self {
-            base_dir,
+            backing,
             generator
         }
     }
