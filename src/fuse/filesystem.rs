@@ -4,6 +4,7 @@
 use std::{
     ffi::CStr,
     io,
+    path::PathBuf,
     time::Duration,
 };
 
@@ -35,6 +36,7 @@ use crate::fuse::{
 };
 
 pub struct HdFileSystem<G> {
+    base_dir: PathBuf,
     generator: G,
 }
 
@@ -42,8 +44,11 @@ impl<G> HdFileSystem<G>
 where
     G: Generator,
 {
-    pub fn new(generator: G) -> Self {
-        Self { generator }
+    pub fn new(base_dir: PathBuf, generator: G) -> Self {
+        Self {
+            base_dir,
+            generator
+        }
     }
 
     fn file_content(&self, inode: u64) -> Vec<u8> {
@@ -385,51 +390,6 @@ where
 
         Ok(())
     }
-
-
-    // fn readdir(
-    //     &self,
-    //     _ctx: &Context,
-    //     inode: Self::Inode,
-    //     _handle: Self::Handle,
-    //     _size: u32,
-    //     offset: u64,
-    //     add_entry: &mut dyn FnMut(DirEntry<'_>) -> io::Result<usize>,
-    // ) -> io::Result<()> {
-
-    //     eprintln!(
-    //         "HDMASTER: readdir called: inode={}, offset={}",
-    //         inode, offset
-    //     );
-
-    //     if inode != ROOT_INODE {
-    //         return Err(Self::not_directory());
-    //     }
-
-    //     let entries: &[(u64, &[u8], u64, u32)] = &[
-    //         (1, b".",  ROOT_INODE, libc::DT_DIR as u32),
-    //         (2, b"..", ROOT_INODE, libc::DT_DIR as u32),
-    //         (3, b"key", KEY_INODE,  libc::DT_REG as u32),
-    //         (4, b"pub", PUB_INODE,  libc::DT_REG as u32),
-    //     ];
-
-    //     for (entry_offset, name, inode, type_) in entries {
-    //         if *entry_offset <= offset {
-    //             continue;
-    //         }
-
-    //         let entry = DirEntry {
-    //             ino: *inode,
-    //             offset: *entry_offset,
-    //             type_: *type_,
-    //             name,
-    //         };
-
-    //         add_entry(entry)?;
-    //     }
-
-    //     Ok(())
-    // }
 
     fn statfs(
         &self,

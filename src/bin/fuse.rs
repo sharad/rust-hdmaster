@@ -32,6 +32,8 @@ use rust_hdmaster::fuse::{
 #[command(about = "HDMaster FUSE filesystem")]
 struct Args {
     #[arg(long)]
+    base: PathBuf,
+    #[arg(long)]
     mount: PathBuf,
 }
 
@@ -86,7 +88,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let filesystem = Arc::new(
-        HdFileSystem::new(FillerGenerator)
+        HdFileSystem::new(args.base, FillerGenerator)
     );
 
     let server = Arc::new(
