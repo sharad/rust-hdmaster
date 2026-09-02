@@ -11,6 +11,7 @@ use std::{path::PathBuf, str::FromStr};
 fn memory_and_file_are_same() {
     let s = MasterSeed::from_hex("000102030405060708090a0b0c0d0e0f").unwrap();
     let d = NodeDeriver::default();
+
     let p = d
         .derive_from_seed(
             &s,
@@ -20,14 +21,23 @@ fn memory_and_file_are_same() {
             &DerivationPath::from_str("44'/0'/0'").unwrap(),
         )
         .unwrap();
+
     let m = d
         .derive_child_from_node(&p, &DerivationPath::from_str("0/0/1").unwrap())
         .unwrap();
-    let f = PathBuf::from("target/test-parent.json");
+
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("test-parent.json");
+
     save_node(&p, &f).unwrap();
+
     let x = d
-        .derive_child_from_node_file(&f, &DerivationPath::from_str("0/0/1").unwrap())
+        .derive_child_from_node_file(
+            &f,
+            &DerivationPath::from_str("0/0/1").unwrap(),
+        )
         .unwrap();
+
     assert_eq!(m.private_key, x.private_key);
     assert_eq!(m.chain_code, x.chain_code);
     assert_eq!(m.public_key, x.public_key);
