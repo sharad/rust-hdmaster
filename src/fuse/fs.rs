@@ -265,13 +265,14 @@ where
         })?;
 
         let path = parent_path.join(name);
-        let inode = self.inode_for_path(&path);
 
         /*
          * HDMaster virtual files do not have to exist in the
          * backing filesystem.
          */
         if self.is_exposed_virtual_file(&path) {
+            let inode = self.inode_for_path(&path);
+
             let content = match name {
                 "key" => self.generator.generate(c"key"),
                 "pub" => self.generator.generate(c"pub"),
@@ -292,6 +293,8 @@ where
          * Everything else must exist in the backing filesystem.
          */
         let metadata = self.backing.metadata(&path)?;
+
+        let inode = self.inode_for_path(&path);
 
         let attr = Self::metadata_attr(
             inode,
@@ -536,7 +539,7 @@ where
         //   1 -> "."
         //   2 -> ".."
         //
-        // Actual backing entries start at 3.
+        // Visible backing entries start at 3.
         if offset < 1 {
             let entry = DirEntry {
                 ino: inode,
@@ -549,17 +552,29 @@ where
         }
 
         if offset < 2 {
-            let entry = DirEntry {
-                ino: inode,
+            let parent_inode = if inode == ROOT_INODE {
+                ROOT_INODE
+            } else {
+                let parent_path = path.parent().unwrap_or(Path::new("/"));
+                self.inode_for_path(parent_path)
+            };
+
+            add_entry(DirEntry {
+                ino: parent_inode,
                 offset: 2,
                 type_: libc::DT_DIR as u32,
                 name: b"..",
-            };
-
-            add_entry(entry)?;
+            })?;
         }
 
-        for (index, (name, metadata)) in entries.iter().enumerate() {
+        let backing_entries = entries
+            .iter()
+            .filter(|(name, _)| {
+                !expose_virtual_files
+                    || !matches!(name.as_str(), "key" | "pub")
+            });
+
+        for (index, (name, metadata)) in backing_entries.clone().enumerate() {
             let entry_offset = (index + 3) as u64;
 
             if entry_offset <= offset {
@@ -588,7 +603,9 @@ where
         }
 
         if expose_virtual_files {
-            let key_offset = (entries.len() + 3) as u64;
+            let visible_backing_count = backing_entries.count();
+
+            let key_offset = (visible_backing_count + 3) as u64;
 
             if offset < key_offset {
                 let key_path = path.join("key");
@@ -624,7 +641,6 @@ where
         Ok(())
     }
 
-
     fn readdirplus(
         &self,
         _ctx: &Context,
@@ -657,7 +673,10 @@ where
         let expose_virtual_files = self.policy.expose(&path);
 
         if offset < 1 {
-            let attr = Self::root_attr();
+            let attr = Self::metadata_attr(
+                inode,
+                &metadata,
+            )?;
 
             let dir_entry = DirEntry {
                 ino: inode,
@@ -666,27 +685,77 @@ where
                 name: b".",
             };
 
-            let entry = Self::entry(inode, attr);
+            let entry = Self::entry(
+                inode,
+                attr,
+            );
 
-            add_entry(dir_entry, entry)?;
+            add_entry(
+                dir_entry,
+                entry,
+            )?;
         }
 
         if offset < 2 {
-            let attr = Self::root_attr();
+            let parent_inode = if inode == ROOT_INODE {
+                ROOT_INODE
+            } else {
+                let parent_path = path
+                    .parent()
+                    .unwrap_or(Path::new("/"));
+
+                self.inode_for_path(parent_path)
+            };
+
+            let parent_attr = if parent_inode == ROOT_INODE {
+                Self::root_attr()
+            } else {
+                let parent_path = self
+                    .path_for_inode(parent_inode)?;
+
+                let parent_metadata =
+                    self.backing.metadata(&parent_path)?;
+
+                Self::metadata_attr(
+                    parent_inode,
+                    &parent_metadata,
+                )?
+            };
 
             let dir_entry = DirEntry {
-                ino: inode,
+                ino: parent_inode,
                 offset: 2,
                 type_: libc::DT_DIR as u32,
                 name: b"..",
             };
 
-            let entry = Self::entry(inode, attr);
+            let entry = Self::entry(
+                parent_inode,
+                parent_attr,
+            );
 
-            add_entry(dir_entry, entry)?;
+            add_entry(
+                dir_entry,
+                entry,
+            )?;
         }
 
-        for (index, (name, metadata)) in entries.iter().enumerate() {
+        let visible_backing_count = entries
+            .iter()
+            .filter(|(name, _)| {
+                !expose_virtual_files
+                    || !matches!(name.as_str(), "key" | "pub")
+            })
+            .count();
+
+        let backing_entries = entries
+            .iter()
+            .filter(|(name, _)| {
+                !expose_virtual_files
+                    || !matches!(name.as_str(), "key" | "pub")
+            });
+
+        for (index, (name, metadata)) in backing_entries.enumerate() {
             let entry_offset = (index + 3) as u64;
 
             if entry_offset <= offset {
@@ -704,31 +773,10 @@ where
                 libc::DT_UNKNOWN as u32
             };
 
-            // let attr = if self.is_exposed_virtual_file(&child_path) {
-            //     let content = match name.as_str() {
-            //         "key" => self.generator.generate(c"key"),
-            //         "pub" => self.generator.generate(c"pub"),
-            //         _ => {
-            //             return Err(Self::not_found());
-            //         }
-            //     };
-            //
-            //     Self::file_attr(
-            //         child_inode,
-            //         content.len() as u64,
-            //     )
-            // } else {
-            //     Self::metadata_attr(
-            //         child_inode,
-            //         metadata,
-            //     )?
-            // };
-
             let attr = Self::metadata_attr(
                 child_inode,
                 metadata,
             )?;
-
 
             let dir_entry = DirEntry {
                 ino: child_inode,
@@ -743,7 +791,7 @@ where
         }
 
         if expose_virtual_files {
-            let key_offset = (entries.len() + 3) as u64;
+            let key_offset = (visible_backing_count + 3) as u64;
 
             if offset < key_offset {
                 let key_path = path.join("key");
