@@ -8,15 +8,6 @@ use std::{
 
 use clap::Parser;
 
-// use fuse_backend_rs::{
-//     api::server::Server,
-//     transport::{
-//         fusedev::{FuseChannel, FuseSession},
-//         Writer,
-//     },
-// };
-
-
 use fuse_backend_rs::{
     api::server::Server,
     transport::{FuseChannel, FuseSession, Writer},

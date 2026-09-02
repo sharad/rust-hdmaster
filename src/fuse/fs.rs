@@ -28,12 +28,6 @@ use fuse_backend_rs::{
 use crate::fuse::{
     generator::Generator,
     backing::BackingStore,
-    // inode::{
-    //     inode_for_name,
-    //     KEY_INODE,
-    //     PUB_INODE,
-    //     ROOT_INODE,
-    // },
     inode::{
         InodeTable,
         ROOT_INODE,
@@ -67,15 +61,6 @@ where
         }
     }
 
-
-    // fn hdmaster_condition(
-    //     &self,
-    //     _path: &Path,
-    // ) -> bool {
-    //     true
-    // }
-
-
     fn inode_for_path(&self, path: &Path) -> u64 {
         self.inodes.inode_for_path(path)
     }
@@ -85,20 +70,6 @@ where
             .path_for_inode(inode)
             .ok_or_else(Self::not_found)
     }
-
-    // fn is_generated_path(&self, path: &Path) -> bool {
-    //     if !matches!(
-    //         path.file_name().and_then(|name| name.to_str()),
-    //         Some("key" | "pub")
-    //     ) {
-    //         return false;
-    //     }
-    // 
-    //     let parent = path.parent().unwrap_or(Path::new("/"));
-    // 
-    //     self.policy.expose(parent)
-    // }
-
 
     fn is_virtual_file(path: &Path) -> bool {
         matches!(
