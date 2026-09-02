@@ -49,6 +49,38 @@ impl BackingStore {
         Ok(data)
     }
 
+
+    pub fn statvfs(&self) -> std::io::Result<libc::statvfs> {
+        let path = std::ffi::CString::new(
+            self.root.to_string_lossy().as_bytes()
+        )
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid backing path",
+                )
+            })?;
+
+        let mut stat: libc::statvfs = unsafe {
+            std::mem::zeroed()
+        };
+
+        let result = unsafe {
+            libc::statvfs(
+                path.as_ptr(),
+                &mut stat,
+            )
+        };
+
+        if result != 0 {
+            return Err(
+                std::io::Error::last_os_error()
+            );
+        }
+
+        Ok(stat)
+    }
+
     pub fn write(
         &self,
         path: &Path,
