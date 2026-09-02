@@ -9,12 +9,16 @@ use std::{
 
 pub struct BackingStore {
     root: PathBuf,
+    root_fd: File,
 }
 
 impl BackingStore {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
+    pub fn new(root: impl Into<PathBuf>) -> std::io::Result<Self> {
+        let root = root.into();
+        let root_fd = File::open(&root)?;
         Self {
-            root: root.into(),
+            root,
+            root_fd,
         }
     }
 
