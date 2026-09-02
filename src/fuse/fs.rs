@@ -38,28 +38,43 @@ use crate::fuse::{
         InodeTable,
         ROOT_INODE,
     },
+    policy::VirtualFilePolicy,
 };
 
 
 
 
-pub struct HdFileSystem<G> {
+pub struct HdFileSystem<G, P> {
     backing: BackingStore,
     generator: G,
+    policy: P,
     inodes: InodeTable,
 }
 
-impl<G> HdFileSystem<G>
+impl<G, P> HdFileSystem<G, P>
 where
     G: Generator,
+    P: VirtualFilePolicy,
 {
-    pub fn new(backing: BackingStore, generator: G) -> Self {
+    pub fn new(backing: BackingStore,
+               generator: G,
+               policy: P,) -> Self {
         Self {
             backing,
             generator,
+            policy,
             inodes: InodeTable::new(),
         }
     }
+
+
+    // fn hdmaster_condition(
+    //     &self,
+    //     _path: &Path,
+    // ) -> bool {
+    //     true
+    // }
+
 
     fn inode_for_path(&self, path: &Path) -> u64 {
         self.inodes.inode_for_path(path)
@@ -71,13 +86,37 @@ where
             .ok_or_else(Self::not_found)
     }
 
+    // fn is_generated_path(&self, path: &Path) -> bool {
+    //     if !matches!(
+    //         path.file_name().and_then(|name| name.to_str()),
+    //         Some("key" | "pub")
+    //     ) {
+    //         return false;
+    //     }
+    // 
+    //     let parent = path.parent().unwrap_or(Path::new("/"));
+    // 
+    //     self.policy.expose(parent)
+    // }
 
-    fn is_generated_path(path: &Path) -> bool {
+
+    fn is_virtual_file(path: &Path) -> bool {
         matches!(
             path.file_name().and_then(|name| name.to_str()),
             Some("key" | "pub")
         )
     }
+
+    fn is_exposed_virtual_file(&self, path: &Path) -> bool {
+        if !Self::is_virtual_file(path) {
+            return false;
+        }
+
+        let parent = path.parent().unwrap_or(Path::new("/"));
+
+        self.policy.expose(parent)
+    }
+
 
     fn invalid_input(message: &str) -> io::Error {
         io::Error::new(
@@ -198,9 +237,10 @@ where
     }
 }
 
-impl<G> FileSystem for HdFileSystem<G>
+impl<G, P> FileSystem for HdFileSystem<G, P>
 where
     G: Generator,
+    P: VirtualFilePolicy,
 {
     type Inode = u64;
     type Handle = u64;
@@ -220,37 +260,43 @@ where
     ) -> io::Result<Entry> {
         let parent_path = self.path_for_inode(parent)?;
 
-        let name = name
-            .to_str()
-            .map_err(|_| {
-                Self::invalid_input(
-                    "invalid UTF-8 filename",
-                )
-            })?;
+        let name = name.to_str().map_err(|_| {
+            Self::invalid_input("invalid UTF-8 filename")
+        })?;
 
         let path = parent_path.join(name);
-
-        let metadata = self.backing.metadata(&path)?;
-
         let inode = self.inode_for_path(&path);
 
-        let attr = if Self::is_generated_path(&path) {
-            let content = if name == "key" {
-                self.generator.generate(c"key")
-            } else {
-                self.generator.generate(c"pub")
+        /*
+         * HDMaster virtual files do not have to exist in the
+         * backing filesystem.
+         */
+        if self.is_exposed_virtual_file(&path) {
+            let content = match name {
+                "key" => self.generator.generate(c"key"),
+                "pub" => self.generator.generate(c"pub"),
+                _ => {
+                    return Err(Self::not_found());
+                }
             };
 
-            Self::file_attr(
+            let attr = Self::file_attr(
                 inode,
                 content.len() as u64,
-            )
-        } else {
-            Self::metadata_attr(
-                inode,
-                &metadata,
-            )?
-        };
+            );
+
+            return Ok(Self::entry(inode, attr));
+        }
+
+        /*
+         * Everything else must exist in the backing filesystem.
+         */
+        let metadata = self.backing.metadata(&path)?;
+
+        let attr = Self::metadata_attr(
+            inode,
+            &metadata,
+        )?;
 
         Ok(Self::entry(inode, attr))
     }
@@ -261,8 +307,7 @@ where
         _ctx: &Context,
         inode: Self::Inode,
         _handle: Option<Self::Handle>,
-    ) -> io::Result<(stat64, Duration)>
-    {
+    ) -> io::Result<(stat64, Duration)> {
         let path = self.path_for_inode(inode)?;
 
         if inode == ROOT_INODE {
@@ -272,44 +317,53 @@ where
             ));
         }
 
-        let metadata = self.backing.metadata(&path)?;
-
-        let attr = if Self::is_generated_path(&path) {
+        /*
+         * HDMaster virtual files do not exist in the
+         * backing filesystem.
+         */
+        if self.is_exposed_virtual_file(&path) {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| {
-                    Self::invalid_input(
-                        "invalid filename",
-                    )
+                    Self::invalid_input("invalid filename")
                 })?;
 
             let content = match name {
                 "key" => self.generator.generate(c"key"),
                 "pub" => self.generator.generate(c"pub"),
                 _ => {
-                    return Err(
-                        Self::not_found()
-                    )
+                    return Err(Self::not_found());
                 }
             };
 
-            Self::file_attr(
+            let attr = Self::file_attr(
                 inode,
                 content.len() as u64,
-            )
-        } else {
-            Self::metadata_attr(
-                inode,
-                &metadata,
-            )?
-        };
+            );
+
+            return Ok((
+                attr,
+                Duration::from_secs(1),
+            ));
+        }
+
+        /*
+         * Everything else comes from the backing filesystem.
+         */
+        let metadata = self.backing.metadata(&path)?;
+
+        let attr = Self::metadata_attr(
+            inode,
+            &metadata,
+        )?;
 
         Ok((
             attr,
             Duration::from_secs(1),
         ))
     }
+
 
     fn open(
         &self,
@@ -324,20 +378,35 @@ where
     )> {
         let path = self.path_for_inode(inode)?;
 
-        let metadata = self.backing.metadata(&path)?;
-
-        if metadata.is_dir() {
-            return Err(Self::not_directory());
-        }
-
         let access = flags & (libc::O_ACCMODE as u32);
 
         if access != libc::O_RDONLY as u32 {
             return Err(
-                io::Error::from_raw_os_error(
-                    libc::EACCES,
-                )
+                io::Error::from_raw_os_error(libc::EACCES)
             );
+        }
+
+        /*
+         * HDMaster virtual files are generated files.
+         * They do not exist in the backing filesystem,
+         * so do not call backing.metadata().
+         */
+        if self.is_exposed_virtual_file(&path) {
+            return Ok((
+                Some(inode),
+                OpenOptions::empty(),
+                None,
+            ));
+        }
+
+        /*
+         * Everything else must correspond to a physical
+         * backing filesystem object.
+         */
+        let metadata = self.backing.metadata(&path)?;
+
+        if metadata.is_dir() {
+            return Err(Self::not_directory());
         }
 
         Ok((
@@ -360,7 +429,7 @@ where
     ) -> io::Result<usize> {
         let path = self.path_for_inode(inode)?;
 
-        let data = if Self::is_generated_path(&path) {
+        let data = if self.is_exposed_virtual_file(&path) {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -433,7 +502,6 @@ where
         ))
     }
 
-
     fn readdir(
         &self,
         _ctx: &Context,
@@ -457,6 +525,10 @@ where
         }
 
         let entries = self.backing.read_dir(&path)?;
+
+        // This determines whether this directory exposes the
+        // HDMaster virtual files `key` and `pub`.
+        let expose_virtual_files = self.policy.expose(&path);
 
         // offset 0 is the beginning of the directory.
         //
@@ -505,16 +577,48 @@ where
                 libc::DT_UNKNOWN as u32
             };
 
-            let name = name.as_bytes();
-
             let entry = DirEntry {
                 ino: child_inode,
                 offset: entry_offset,
                 type_,
-                name,
+                name: name.as_bytes(),
             };
 
             add_entry(entry)?;
+        }
+
+        if expose_virtual_files {
+            let key_offset = (entries.len() + 3) as u64;
+
+            if offset < key_offset {
+                let key_path = path.join("key");
+                let key_inode = self.inode_for_path(&key_path);
+
+                let entry = DirEntry {
+                    ino: key_inode,
+                    offset: key_offset,
+                    type_: libc::DT_REG as u32,
+                    name: b"key",
+                };
+
+                add_entry(entry)?;
+            }
+
+            let pub_offset = key_offset + 1;
+
+            if offset < pub_offset {
+                let pub_path = path.join("pub");
+                let pub_inode = self.inode_for_path(&pub_path);
+
+                let entry = DirEntry {
+                    ino: pub_inode,
+                    offset: pub_offset,
+                    type_: libc::DT_REG as u32,
+                    name: b"pub",
+                };
+
+                add_entry(entry)?;
+            }
         }
 
         Ok(())
@@ -547,6 +651,10 @@ where
         }
 
         let entries = self.backing.read_dir(&path)?;
+
+        // This determines whether this directory exposes the
+        // HDMaster virtual files `key` and `pub`.
+        let expose_virtual_files = self.policy.expose(&path);
 
         if offset < 1 {
             let attr = Self::root_attr();
@@ -586,9 +694,7 @@ where
             }
 
             let child_path = path.join(name);
-
-            let child_inode =
-                self.inode_for_path(&child_path);
+            let child_inode = self.inode_for_path(&child_path);
 
             let type_ = if metadata.is_dir() {
                 libc::DT_DIR as u32
@@ -598,25 +704,31 @@ where
                 libc::DT_UNKNOWN as u32
             };
 
-            let attr = if Self::is_generated_path(&child_path) {
-                let content = match name.as_str() {
-                    "key" => self.generator.generate(c"key"),
-                    "pub" => self.generator.generate(c"pub"),
-                    _ => {
-                        return Err(Self::not_found());
-                    }
-                };
+            // let attr = if self.is_exposed_virtual_file(&child_path) {
+            //     let content = match name.as_str() {
+            //         "key" => self.generator.generate(c"key"),
+            //         "pub" => self.generator.generate(c"pub"),
+            //         _ => {
+            //             return Err(Self::not_found());
+            //         }
+            //     };
+            //
+            //     Self::file_attr(
+            //         child_inode,
+            //         content.len() as u64,
+            //     )
+            // } else {
+            //     Self::metadata_attr(
+            //         child_inode,
+            //         metadata,
+            //     )?
+            // };
 
-                Self::file_attr(
-                    child_inode,
-                    content.len() as u64,
-                )
-            } else {
-                Self::metadata_attr(
-                    child_inode,
-                    metadata,
-                )?
-            };
+            let attr = Self::metadata_attr(
+                child_inode,
+                metadata,
+            )?;
+
 
             let dir_entry = DirEntry {
                 ino: child_inode,
@@ -625,10 +737,61 @@ where
                 name: name.as_bytes(),
             };
 
-            let entry =
-                Self::entry(child_inode, attr);
+            let entry = Self::entry(child_inode, attr);
 
             add_entry(dir_entry, entry)?;
+        }
+
+        if expose_virtual_files {
+            let key_offset = (entries.len() + 3) as u64;
+
+            if offset < key_offset {
+                let key_path = path.join("key");
+                let key_inode = self.inode_for_path(&key_path);
+
+                let content = self.generator.generate(c"key");
+
+                let attr = Self::file_attr(
+                    key_inode,
+                    content.len() as u64,
+                );
+
+                let dir_entry = DirEntry {
+                    ino: key_inode,
+                    offset: key_offset,
+                    type_: libc::DT_REG as u32,
+                    name: b"key",
+                };
+
+                let entry = Self::entry(key_inode, attr);
+
+                add_entry(dir_entry, entry)?;
+            }
+
+            let pub_offset = key_offset + 1;
+
+            if offset < pub_offset {
+                let pub_path = path.join("pub");
+                let pub_inode = self.inode_for_path(&pub_path);
+
+                let content = self.generator.generate(c"pub");
+
+                let attr = Self::file_attr(
+                    pub_inode,
+                    content.len() as u64,
+                );
+
+                let dir_entry = DirEntry {
+                    ino: pub_inode,
+                    offset: pub_offset,
+                    type_: libc::DT_REG as u32,
+                    name: b"pub",
+                };
+
+                let entry = Self::entry(pub_inode, attr);
+
+                add_entry(dir_entry, entry)?;
+            }
         }
 
         Ok(())

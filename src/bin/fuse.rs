@@ -26,6 +26,7 @@ use rust_hdmaster::fuse::{
     BackingStore,
     FillerGenerator,
     HdFileSystem,
+    AlwaysExposePolicy,
 };
 
 #[derive(Debug, Parser)]
@@ -39,7 +40,7 @@ struct Args {
 }
 
 struct FuseServer {
-    server: Arc<Server<Arc<HdFileSystem<FillerGenerator>>>>,
+    server: Arc<Server<Arc<HdFileSystem<FillerGenerator, AlwaysExposePolicy>>>>,
     channel: FuseChannel,
 }
 
@@ -93,7 +94,8 @@ fn main() -> anyhow::Result<()> {
     let filesystem = Arc::new(
         HdFileSystem::new(
             BackingStore::new(args.base),
-            FillerGenerator
+            FillerGenerator,
+            AlwaysExposePolicy,
         )
     );
 
