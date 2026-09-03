@@ -16,10 +16,12 @@ impl BackingStore {
     pub fn new(root: impl Into<PathBuf>) -> std::io::Result<Self> {
         let root = root.into();
         let root_fd = File::open(&root)?;
-        Self {
+        Ok(
+            Self {
             root,
             root_fd,
-        }
+            }
+        )
     }
 
     pub fn root(&self) -> &Path {

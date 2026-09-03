@@ -84,7 +84,7 @@ fn main() -> anyhow::Result<()> {
 
     let filesystem = Arc::new(
         HdFileSystem::new(
-            BackingStore::new(args.base),
+            BackingStore::new(args.base)?,
             FillerGenerator,
             AlwaysExposePolicy,
         )
