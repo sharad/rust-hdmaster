@@ -96,8 +96,28 @@ relying on a capability.
 
 ## 6. FUSE behavior and invariants
 
-The FUSE implementation is under `src/fuse`; the executable entry point
-is `src/bin/fuse.rs`.
+The FUSE implementation is under `src/fuse`; the executable entry points
+are `src/bin/fuse.rs` and the `fuse` subcommand of `src/bin/hdmaster.rs`.
+
+The FUSE protocol itself is handled by CryFS's `rustfs` crate
+(`fuser` 0.17). HDMaster implements the object-based `Device` interface:
+
+-   `src/fuse/backing/` --- `plain` (a directory) and `cryfs` (an
+    encrypted vault) backings, plus the descriptor-relative
+    `BackingStore`;
+-   `src/fuse/overlay/` --- `HdMasterDevice<B>`, which decorates any
+    `Device` with the virtual files and forwards everything else;
+-   `src/fuse/cli.rs` --- `--backing`, `--source`, `--mountpoint`.
+
+Inode numbering, `.`/`..` handling and directory offset consistency are
+the backend's responsibility. The overlay's own invariant is that
+`entries()` and `lookup_child()` agree about whether a name is virtual
+or backed for every directory and policy decision.
+
+CryFS integration details (pinned revision, local state directory,
+integrity handling, limitations) are in [`doc/CRYFS.md`](doc/CRYFS.md).
+Do not start a `cryfs` subprocess, create a second mount, or reimplement
+encryption.
 
 ### Virtual files
 

@@ -60,6 +60,8 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Mount a plain directory or a CryFS vault with HDMaster virtual files.
+    Fuse(#[command(flatten)] rust_hdmaster::fuse::FuseArgs),
 }
 fn emit_output(n: &rust_hdmaster::HdNode, o: Option<PathBuf>) -> Result<()> {
     if let Some(d) = o {
@@ -137,6 +139,7 @@ fn main() -> Result<()> {
                 d.derive_child_from_node_file(&parent_node, &DerivationPath::from_str(&path)?)?;
             emit_output(&n, output)?
         }
+        Command::Fuse(args) => rust_hdmaster::fuse::run_fuse(args)?,
     }
     Ok(())
 }

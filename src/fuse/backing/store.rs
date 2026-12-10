@@ -1,9 +1,9 @@
 use std::{
-    ffi::{CStr, CString},
+    ffi::{CStr, CString, OsString},
     fs::{self, File, Metadata},
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawFd, FromRawFd},
     },
     path::{Component, Path, PathBuf},
@@ -37,22 +37,10 @@ impl BackingStore {
         &self.root
     }
 
-    fn open_at(
-        &self,
-        path: &Path,
-        flags: libc::c_int,
-        mode: libc::mode_t,
-    ) -> io::Result<File> {
+    fn open_at(&self, path: &Path, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
         let relative = relative_path(path)?;
 
-        let fd = unsafe {
-            libc::openat(
-                self.root_fd.as_raw_fd(),
-                relative.as_ptr(),
-                flags,
-                mode,
-            )
-        };
+        let fd = unsafe { libc::openat(self.root_fd.as_raw_fd(), relative.as_ptr(), flags, mode) };
 
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -65,11 +53,34 @@ impl BackingStore {
         self.metadata_at(path, true)
     }
 
-    fn metadata_at(
-        &self,
-        path: &Path,
-        follow: bool,
-    ) -> io::Result<Metadata> {
+    /// Metadata of `path` itself, without following a final symlink.
+    pub fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.metadata_at(path, false)
+    }
+
+    pub fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        let relative = relative_path(path)?;
+        let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+
+        let length = unsafe {
+            libc::readlinkat(
+                self.root_fd.as_raw_fd(),
+                relative.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+
+        if length < 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        buffer.truncate(length as usize);
+
+        Ok(PathBuf::from(OsString::from_vec(buffer)))
+    }
+
+    fn metadata_at(&self, path: &Path, follow: bool) -> io::Result<Metadata> {
         let mut flags = metadata_flags();
 
         if !follow {
@@ -79,17 +90,8 @@ impl BackingStore {
         self.open_at(path, flags, 0)?.metadata()
     }
 
-    pub fn read_range(
-        &self,
-        path: &Path,
-        offset: u64,
-        size: usize,
-    ) -> io::Result<Vec<u8>> {
-        let mut file = self.open_at(
-            path,
-            libc::O_RDONLY | libc::O_CLOEXEC,
-            0,
-        )?;
+    pub fn read_range(&self, path: &Path, offset: u64, size: usize) -> io::Result<Vec<u8>> {
+        let mut file = self.open_at(path, libc::O_RDONLY | libc::O_CLOEXEC, 0)?;
 
         file.seek(SeekFrom::Start(offset))?;
 
@@ -102,54 +104,29 @@ impl BackingStore {
     }
 
     pub fn statvfs(&self) -> io::Result<libc::statvfs> {
-        let mut stat: libc::statvfs = unsafe {
-            std::mem::zeroed()
-        };
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
 
-        let result = unsafe {
-            libc::fstatvfs(
-                self.root_fd.as_raw_fd(),
-                &mut stat,
-            )
-        };
+        let result = unsafe { libc::fstatvfs(self.root_fd.as_raw_fd(), &mut stat) };
 
         if result != 0 {
-            return Err(
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error());
         }
 
         Ok(stat)
     }
 
-    pub fn write(
-        &self,
-        path: &Path,
-        offset: u64,
-        data: &[u8],
-    ) -> io::Result<usize> {
-        let mut file = self.open_at(
-            path,
-            libc::O_WRONLY | libc::O_CLOEXEC,
-            0,
-        )?;
+    pub fn write(&self, path: &Path, offset: u64, data: &[u8]) -> io::Result<usize> {
+        let mut file = self.open_at(path, libc::O_WRONLY | libc::O_CLOEXEC, 0)?;
 
         file.seek(SeekFrom::Start(offset))?;
 
         file.write(data)
     }
 
-    pub fn create(
-        &self,
-        path: &Path,
-        mode: u32,
-    ) -> io::Result<()> {
+    pub fn create(&self, path: &Path, mode: u32) -> io::Result<()> {
         let file = self.open_at(
             path,
-            libc::O_WRONLY
-                | libc::O_CREAT
-                | libc::O_EXCL
-                | libc::O_CLOEXEC,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
             mode as libc::mode_t,
         )?;
 
@@ -158,26 +135,14 @@ impl BackingStore {
         Ok(())
     }
 
-    pub fn mkdir(
-        &self,
-        path: &Path,
-        mode: u32,
-    ) -> io::Result<()> {
+    pub fn mkdir(&self, path: &Path, mode: u32) -> io::Result<()> {
         let relative = relative_path(path)?;
         let mode = mode as libc::mode_t;
 
-        let result = unsafe {
-            libc::mkdirat(
-                self.root_fd.as_raw_fd(),
-                relative.as_ptr(),
-                mode,
-            )
-        };
+        let result = unsafe { libc::mkdirat(self.root_fd.as_raw_fd(), relative.as_ptr(), mode) };
 
         if result != 0 {
-            return Err(
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error());
         }
 
         let result = unsafe {
@@ -190,9 +155,7 @@ impl BackingStore {
         };
 
         if result != 0 {
-            return Err(
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error());
         }
 
         Ok(())
@@ -201,18 +164,10 @@ impl BackingStore {
     pub fn remove_file(&self, path: &Path) -> io::Result<()> {
         let relative = relative_path(path)?;
 
-        let result = unsafe {
-            libc::unlinkat(
-                self.root_fd.as_raw_fd(),
-                relative.as_ptr(),
-                0,
-            )
-        };
+        let result = unsafe { libc::unlinkat(self.root_fd.as_raw_fd(), relative.as_ptr(), 0) };
 
         if result != 0 {
-            return Err(
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error());
         }
 
         Ok(())
@@ -230,19 +185,13 @@ impl BackingStore {
         };
 
         if result != 0 {
-            return Err(
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error());
         }
 
         Ok(())
     }
 
-    pub fn rename(
-        &self,
-        old: &Path,
-        new: &Path,
-    ) -> io::Result<()> {
+    pub fn rename(&self, old: &Path, new: &Path) -> io::Result<()> {
         let old = relative_path(old)?;
         let new = relative_path(new)?;
 
@@ -256,34 +205,23 @@ impl BackingStore {
         };
 
         if result != 0 {
-            return Err(
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error());
         }
 
         Ok(())
     }
 
-    pub fn read_dir(
-        &self,
-        path: &Path,
-    ) -> io::Result<Vec<(String, Metadata)>> {
+    pub fn read_dir(&self, path: &Path) -> io::Result<Vec<(String, Metadata)>> {
         let dir = self.open_at(
             path,
-            libc::O_RDONLY
-                | libc::O_DIRECTORY
-                | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
             0,
         )?;
 
-        let dirp = unsafe {
-            libc::fdopendir(dir.as_raw_fd())
-        };
+        let dirp = unsafe { libc::fdopendir(dir.as_raw_fd()) };
 
         if dirp.is_null() {
-            return Err(
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error());
         }
 
         // `fdopendir` takes ownership of the descriptor, which is released
@@ -303,27 +241,19 @@ impl BackingStore {
             if entry.is_null() {
                 #[cfg(target_os = "linux")]
                 {
-                    let errno = unsafe {
-                        *libc::__errno_location()
-                    };
+                    let errno = unsafe { *libc::__errno_location() };
 
                     if errno != 0 {
                         unsafe { libc::closedir(dirp) };
 
-                        return Err(
-                            io::Error::from_raw_os_error(errno)
-                        );
+                        return Err(io::Error::from_raw_os_error(errno));
                     }
                 }
 
                 break;
             }
 
-            let name = unsafe {
-                CStr::from_ptr(
-                    (*entry).d_name.as_ptr()
-                )
-            };
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
 
             if name.to_bytes() == b"." || name.to_bytes() == b".." {
                 continue;
@@ -337,10 +267,7 @@ impl BackingStore {
         let mut entries = Vec::with_capacity(names.len());
 
         for name in names {
-            let metadata = self.metadata_at(
-                &path.join(&name),
-                false,
-            )?;
+            let metadata = self.metadata_at(&path.join(&name), false)?;
 
             entries.push((name, metadata));
         }
@@ -380,12 +307,8 @@ fn relative_path(path: &Path) -> io::Result<CString> {
         bytes
     };
 
-    CString::new(bytes).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path contains NUL byte",
-        )
-    })
+    CString::new(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -402,9 +325,7 @@ fn metadata_flags() -> libc::c_int {
 fn set_mode(file: &File, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    file.set_permissions(
-        fs::Permissions::from_mode(mode & 0o7777)
-    )
+    file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))
 }
 
 #[cfg(not(unix))]

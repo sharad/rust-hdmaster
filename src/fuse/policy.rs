@@ -1,8 +1,3 @@
-
-
-
-
-
 use std::path::Path;
 
 pub trait VirtualFilePolicy: Send + Sync {
@@ -16,6 +11,3 @@ impl VirtualFilePolicy for AlwaysExposePolicy {
         true
     }
 }
-
-
-

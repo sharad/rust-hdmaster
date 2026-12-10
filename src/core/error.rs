@@ -1,6 +1,3 @@
-
-
-
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -25,7 +22,6 @@ pub enum HdError {
     Serialization(#[from] serde_json::Error),
     #[error("cryptographic error: {0}")]
     Crypto(String),
-
 
     #[error("unsupported: {0}")]
     Unsupported(String),

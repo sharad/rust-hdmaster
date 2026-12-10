@@ -3,6 +3,16 @@ name = "rust-hdmaster"
 version = "0.1.0"
 edition = "2021"
 
+# CryFS 2.0 (pinned below) builds `openssl` with the `vendored` feature from
+# cryfs-crypto, but its `cryfs-version` build-dependency pulls
+# `git2` -> `libgit2-sys` -> `openssl-sys` into the *build-dependency* graph.
+# Resolver v2 keeps those feature sets apart, so the build-dependency copy of
+# openssl-sys looks for a system OpenSSL and fails without pkg-config. Resolver
+# v1 unifies the graph, so the vendored feature applies everywhere and no
+# system OpenSSL is required. Revisit if CryFS drops the git2 build dependency.
+[workspace]
+resolver = "1"
+
 [features]
 default = ["mnemonic"]
 mnemonic = ["dep:bip39"]
@@ -25,7 +35,24 @@ tempfile = "3"
 thiserror = "2"
 zeroize = { version = "1", features = ["derive"] }
 
-# fuser = "0.18"
+# CryFS 2.0.0-alpha3. Pinned to a single revision; see doc/CRYFS.md.
+# CryFS is alpha software and its public API is not yet stable, so do not
+# follow `main` and do not upgrade individual crates independently.
+cryfs-blockstore = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+cryfs-blobstore = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+# `default-features = false` avoids the `check_for_updates` feature, which
+# would pull in an HTTP client we do not need.
+cryfs-cli-utils = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d", default-features = false }
+cryfs-config = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+cryfs-crypto = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+cryfs-filesystem = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+cryfs-rustfs = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+cryfs-utils = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+# Only used to name the types in CryFS's `Console` trait; not called directly.
+byte-unit = "5.1.6"
+cryfs-version = { git = "https://github.com/cryfs/cryfs", rev = "e2da97b1d6e33eefeec7f52bc8859c3ddc60e85d" }
+tokio-util = "0.7" 
+
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "macros",
@@ -33,9 +60,7 @@ tokio = { version = "1", features = [
     "sync",
     "io-util",
 ] }
-# async-trait = "0.1"
 
-fuse-backend-rs = "0.14"
 libc = "0.2"
 
 [dev-dependencies]
