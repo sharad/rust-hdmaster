@@ -22,10 +22,6 @@ impl VirtualContent {
         }
     }
 
-    fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
     pub fn slice(&self, offset: usize, size: usize) -> Vec<u8> {
         let start = offset.min(self.bytes.len());
         let end = start.saturating_add(size).min(self.bytes.len());

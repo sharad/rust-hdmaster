@@ -24,6 +24,10 @@ pub struct FuseArgs {
     pub source: PathBuf,
 
     /// Directory to mount at.
+    ///
+    /// With `--backing plain` this may be the source directory itself. The
+    /// backing is read through a descriptor opened before the mount, so the
+    /// mount does not recurse into itself.
     #[arg(long)]
     pub mountpoint: PathBuf,
 
@@ -61,13 +65,15 @@ pub fn run_fuse(args: FuseArgs) -> Result<()> {
                 vaultdir: args.source.clone(),
                 local_state_dir: local_state_dir(&args)?,
             };
-            runtime.block_on(mount_cryfs(
-                vault,
-                &args.mountpoint,
-                handle,
-                FillerGenerator,
-                AlwaysExposePolicy,
-            ))
+            runtime
+                .block_on(mount_cryfs(
+                    vault,
+                    &args.mountpoint,
+                    handle,
+                    FillerGenerator,
+                    AlwaysExposePolicy,
+                ))
+                .map_err(fuse_device_hint)
         }
     }
 }
@@ -75,7 +81,7 @@ pub fn run_fuse(args: FuseArgs) -> Result<()> {
 async fn mount_plain(args: &FuseArgs, runtime: tokio::runtime::Handle) -> Result<()> {
     let store = Arc::new(BackingStore::new(&args.source)?);
 
-    RustfsFuserBackend::mount(
+    let mounted = RustfsFuserBackend::mount(
         move |uid, gid| {
             HdMasterDevice::new(
                 PlainDevice::new(Arc::clone(&store)),
@@ -92,7 +98,21 @@ async fn mount_plain(args: &FuseArgs, runtime: tokio::runtime::Handle) -> Result
         || {},
     )
     .await
-    .context("Failed to mount the plain backing")
+    .context("Failed to mount the plain backing");
+
+    mounted.map_err(fuse_device_hint)
+}
+
+/// Explains the usual cause of a mount failure when the FUSE device is absent,
+/// which otherwise surfaces only as a bare "No such file or directory".
+fn fuse_device_hint(err: anyhow::Error) -> anyhow::Error {
+    if Path::new("/dev/fuse").exists() {
+        err
+    } else {
+        err.context(
+            "/dev/fuse is missing: load the fuse kernel module, or give the container access to the FUSE device",
+        )
+    }
 }
 
 fn validate(args: &FuseArgs) -> Result<()> {
@@ -111,10 +131,12 @@ fn validate(args: &FuseArgs) -> Result<()> {
     if !mountpoint.is_dir() {
         bail!("Mountpoint {} is not a directory", mountpoint.display());
     }
-    if source == mountpoint {
-        bail!("Source and mountpoint must be different directories");
-    }
-    if source.starts_with(&mountpoint) {
+    // Mounting a directory onto itself is supported for the plain backing:
+    // `BackingStore` opens the directory before the mount and resolves every
+    // operation relative to that descriptor, so the mount never sees itself.
+    let self_mount = source == mountpoint;
+
+    if !self_mount && source.starts_with(&mountpoint) {
         bail!(
             "Mountpoint {} contains the source {}; mounting there would hide the source",
             mountpoint.display(),
@@ -133,10 +155,18 @@ fn validate(args: &FuseArgs) -> Result<()> {
                     config.display()
                 );
             }
-            if mountpoint.starts_with(&source) {
-                // CryFS resolves the vault by path on every block access, so a
-                // mountpoint inside the vault would read the decrypted view as
+            if self_mount {
+                // CryFS resolves the vault by path for every block access, so a
+                // mount over the vault would read the decrypted view back as
                 // ciphertext.
+                bail!(
+                    "A CryFS vault cannot be mounted onto itself ({}); use a different mountpoint",
+                    source.display()
+                );
+            }
+            if mountpoint.starts_with(&source) {
+                // Same reason: any mountpoint inside the vault turns block
+                // reads into reads of the decrypted view.
                 bail!("Mountpoint must not be inside the CryFS vault");
             }
         }

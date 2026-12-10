@@ -114,7 +114,16 @@ hdmaster fuse --backing plain --source /data/my-files --mountpoint /mnt/hdmaster
 
 # CryFS encrypted vault
 hdmaster fuse --backing cryfs --source /data/encrypted-vault --mountpoint /mnt/hdmaster
+
+# a directory mounted over itself: `key` and `pub` appear in place
+hdmaster fuse --backing plain --source /data/my-files --mountpoint /data/my-files
 ```
+
+The plain backing reads through a directory descriptor opened before the
+mount, so mounting a directory over itself works: the mount does not
+recurse into its own view. A CryFS vault cannot be mounted over itself or
+contain the mountpoint, because CryFS resolves the vault by path for every
+block access.
 
 Both modes use one FUSE server, one overlay implementation, and one copy
 of the virtual-file logic. The overlay decorates whichever backing device
@@ -164,20 +173,22 @@ This document describes the architecture and current direction. The
 source tree currently contains elliptic-curve providers, a read-only FUSE
 implementation with plain and CryFS backings, and a placeholder virtual
 file generator. RSA providers, additional serializers, real path-driven
-generation, write support, CryFS vault creation, and self-mounting over
-the backing directory should be treated as future work unless implemented
-in the relevant modules.
+generation, write support, and CryFS vault creation should be treated as
+future work unless implemented in the relevant modules. Self-mounting
+(`--source DIR --mountpoint DIR`) is implemented for the plain backing;
+for CryFS it is rejected.
 
 The CryFS backing has not been exercised in a real mount in the
 development container used so far (no `/dev/fuse`); the overlay and the
 plain backing are covered by tests that drive the same object API the
 FUSE backend uses.
 
-In particular, self-mounting the backing directory on itself requires
-all backing operations to use a pinned directory file descriptor
-(descriptor-relative access). Merely opening and storing a root
-descriptor is not enough if operations still resolve paths through the
-mountpoint.
+Self-mounting the backing directory on itself
+(`--source DIR --mountpoint DIR`) works for the plain backing because every
+one of its operations goes through a directory descriptor opened before the
+mount. Merely storing such a descriptor would not be enough if any operation
+still resolved paths through the mountpoint, and `tests/backing.rs` guards
+against that.
 
 See [DESIGN.md](doc/DESIGN.md) for subsystem boundaries, request flow, FUSE
 behavior, and implementation considerations.

@@ -277,12 +277,17 @@ second mount. See [CRYFS.md](CRYFS.md).
 
 ## 7. Self-mounting and pinned backing directory
 
-A target capability is mounting the FUSE view on the same directory used
-as the backing root, for example:
+The plain backing supports mounting the FUSE view on the same directory
+used as the backing root:
 
 ``` text
 backing directory: /home/user/project/src
 mountpoint:        /home/user/project/src
+```
+
+``` bash
+hdmaster fuse --backing plain --source /home/user/project/src \
+    --mountpoint /home/user/project/src
 ```
 
 This cannot safely rely on ordinary path resolution after the mount.
@@ -300,14 +305,23 @@ absolute paths through the mountpoint.
 
 `BackingStore` opens the backing root before the mount and resolves
 metadata, directory enumeration, file reads, and symlink targets through
-that descriptor. It does not rebuild absolute paths through the
-mountpoint.
+that descriptor with the `*at` syscalls. It never rebuilds absolute paths
+through the mountpoint, so a mount over the backing root reads the
+directory that was opened, not the mount.
 
-Self-mounting is still not claimed as supported: there is no test that
-mounts over the backing root, and the CryFS backing explicitly rejects a
-mountpoint inside the vault (CryFS resolves the vault by path on every
-block access, so a mountpoint inside the vault would read the decrypted
-view as ciphertext).
+`--source DIR --mountpoint DIR` is accepted for `--backing plain`, and
+`tests/backing.rs` pins the property: after the root path is replaced by a
+different directory (what a mount over it looks like to path-based
+resolution), the store still lists and reads the original contents.
+
+A real self-mount has not been exercised end to end here, because the
+development container has no `/dev/fuse`. On a FUSE-capable machine the
+smoke test is to mount a directory over itself and read a file plus `key`
+through the mount.
+
+The CryFS backing does not support self-mounting and rejects it: CryFS
+resolves the vault directory by path for every block access, so a mount
+over the vault would read the decrypted view back as ciphertext.
 
 Descriptor-relative access should also enforce confinement: reject
 traversal outside the root, avoid following untrusted symlinks outside

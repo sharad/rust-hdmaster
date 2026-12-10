@@ -55,6 +55,40 @@ fn mutating_operations_are_relative_to_root() {
 }
 
 #[test]
+fn reads_ignore_whatever_is_mounted_over_the_root_path() {
+    // Stands in for a self-mount (`--source DIR --mountpoint DIR`): once the
+    // mount is live, the path leads into the FUSE view while the descriptor
+    // still leads to the original directory. Any operation that resolved
+    // `root.join(path)` would read the mount instead and recurse.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("dir");
+
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("key"), b"backing").unwrap();
+
+    let store = BackingStore::new(&root).unwrap();
+
+    // Replace what the path points at, the way a mount over it would.
+    fs::rename(&root, tmp.path().join("moved")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("shadow"), b"mount view").unwrap();
+
+    let names: Vec<String> = store
+        .read_dir(Path::new("/"))
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+
+    assert_eq!(names, vec!["key".to_string()]);
+    assert_eq!(
+        store.read_range(Path::new("/key"), 0, 16).unwrap(),
+        b"backing"
+    );
+    assert!(store.metadata(Path::new("/shadow")).is_err());
+}
+
+#[test]
 fn paths_cannot_escape_root() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");

@@ -158,11 +158,13 @@ explicitly requested and designed.
 
 ### Backing-store and self-mounting
 
-A planned capability is mounting the FUSE view over the same directory
-used as the backing root. This requires a pinned reference to the
-original backing directory, acquired before mounting, and
-descriptor-relative operations for metadata lookup, file reads, and
-directory enumeration.
+The plain backing supports mounting the FUSE view over the same
+directory used as the backing root (`--source DIR --mountpoint DIR`).
+This requires a pinned reference to the original backing directory,
+acquired before mounting, and descriptor-relative operations for
+metadata lookup, file reads, and directory enumeration. `BackingStore`
+does this and `tests/backing.rs` pins it; the CryFS backing rejects
+self-mounting because CryFS resolves the vault by path per block access.
 
 Important: merely storing an open `root_fd` is not sufficient. Every
 relevant backing operation must use that descriptor (for example, via
@@ -179,8 +181,9 @@ When implementing descriptor-relative access:
 -   test ordinary separate-mount behavior as well as self-mount
     behavior.
 
-Do not claim self-mounting is supported until these operations are
-implemented and tested.
+Do not weaken this to path-based resolution: the test in
+`tests/backing.rs` fails if any operation goes back to resolving the root
+path.
 
 ## 7. Security requirements
 

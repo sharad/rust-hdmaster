@@ -107,6 +107,17 @@ and the process exits with an error instead of continuing to serve
 possibly tampered data. `missing_block_is_integrity_violation` follows
 the vault's own configuration.
 
+## Self-mounting
+
+A CryFS vault cannot be mounted over itself, and the mountpoint must not
+be inside the vault. CryFS's block store resolves the vault directory by
+path for every block access, so a mount over the vault would read the
+decrypted view back as ciphertext. Both cases are rejected before
+mounting; use a separate mountpoint directory.
+
+The plain backing has no such restriction; see
+[DESIGN.md](DESIGN.md#7-self-mounting-and-pinned-backing-directory).
+
 ## Mount options
 
 Both backings mount with `-o ro`, `-o default_permissions`,
