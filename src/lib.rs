@@ -1,3 +1,7 @@
+// The overlay nests a device inside generic wrappers inside async trait
+// futures; the default recursion limit is too low for that.
+#![recursion_limit = "1024"]
+
 pub mod core;
 pub mod fuse;
 pub mod provider;

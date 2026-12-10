@@ -20,10 +20,12 @@ filesystem access.
     derivation; PEM, DER, OpenSSH, and OpenPGP are distinct formats and
     require correct format-specific structures.
 -   **FUSE (`src/fuse`)** --- a managed virtual filesystem that presents
-    a backing directory and adds virtual files named `key` and `pub`.
-    These files generate private- and public-key representations
-    according to the generation context associated with their directory
-    path.
+    a backing store and adds virtual files named `key` and `pub`. These
+    files generate private- and public-key representations according to
+    the generation context associated with their directory path. The
+    backing store is either a plain directory or a CryFS encrypted
+    vault, opened in process through CryFS's own filesystem
+    implementation.
 
 ## Source layout
 
@@ -41,13 +43,24 @@ src/
 │   ├── path.rs
 │   └── seed.rs
 ├── fuse/
-│   ├── backing.rs
-│   ├── fs.rs
+│   ├── backing/
+│   │   ├── cryfs.rs      # CryFS vault -> CryDevice
+│   │   ├── mod.rs
+│   │   ├── plain.rs      # directory -> rustfs Device
+│   │   └── store.rs      # descriptor-relative directory access
+│   ├── cli.rs            # --backing / --source / --mountpoint
 │   ├── generator.rs
-│   ├── inode.rs
 │   ├── mod.rs
+│   ├── overlay/          # HdMasterDevice<B> decorator
+│   │   ├── content.rs
+│   │   ├── dir.rs
+│   │   ├── file.rs
+│   │   ├── mod.rs
+│   │   ├── node.rs
+│   │   ├── open_file.rs
+│   │   └── symlink.rs
 │   ├── policy.rs
-│   └── vfs.rs
+│   └── virtual_file.rs
 ├── provider/
 │   ├── bip32/
 │   │   ├── mod.rs
@@ -66,7 +79,10 @@ src/
 ## How the FUSE view works
 
 The mounted view combines ordinary files and directories from a backing
-directory with virtual entries supplied by HDMaster. When the exposure
+store with virtual entries supplied by HDMaster. The FUSE server is
+CryFS's `rustfs` backend (`fuser` 0.17); HDMaster implements the
+object-based `Device` interface and does not speak the FUSE protocol
+itself. When the exposure
 policy allows virtual files in a directory, `key` and `pub` appear in
 directory listings even if they do not exist on disk. Opening and
 reading these entries invokes the generator.
@@ -90,6 +106,36 @@ The current FUSE implementation is read-only. It supports listing and
 reading backing content and virtual output; filesystem mutations are not
 currently part of the mounted interface.
 
+## Backing modes
+
+``` bash
+# ordinary directory
+hdmaster fuse --backing plain --source /data/my-files --mountpoint /mnt/hdmaster
+
+# CryFS encrypted vault
+hdmaster fuse --backing cryfs --source /data/encrypted-vault --mountpoint /mnt/hdmaster
+
+# a directory mounted over itself: `key` and `pub` appear in place
+hdmaster fuse --backing plain --source /data/my-files --mountpoint /data/my-files
+```
+
+The plain backing reads through a directory descriptor opened before the
+mount, so mounting a directory over itself works: the mount does not
+recurse into its own view. A CryFS vault cannot be mounted over itself or
+contain the mountpoint, because CryFS resolves the vault by path for every
+block access.
+
+Both modes use one FUSE server, one overlay implementation, and one copy
+of the virtual-file logic. The overlay decorates whichever backing device
+was selected at startup; the backing never contains key-generation or
+virtual-file logic, and the overlay contains no encryption or block
+storage logic.
+
+For the CryFS mode the password is prompted for on the terminal, and the
+vault is opened with integrity checks enabled. See
+[CRYFS.md](doc/CRYFS.md) for the pinned revision, the local state
+directory, integrity handling, and the current limitations.
+
 ## Path-driven generation
 
 The intended model is that a directory path identifies a generation
@@ -108,6 +154,10 @@ cargo build --bin fuse
 The FUSE executable requires a Linux FUSE environment and suitable mount
 permissions/configuration.
 
+Building pulls in the pinned CryFS workspace and therefore a large
+dependency tree with its own build helpers. See
+[CRYFS.md](doc/CRYFS.md) before changing those dependencies.
+
 ## Security
 
 Private-key output is sensitive. Avoid logging seeds, mnemonics,
@@ -120,16 +170,25 @@ itself.
 ## Status and limitations
 
 This document describes the architecture and current direction. The
-source tree currently contains elliptic-curve providers and a read-only
-FUSE implementation. RSA providers, additional serializers, a finalized
-path grammar, and self-mounting over the backing directory should be
-treated as future work unless implemented in the relevant modules.
+source tree currently contains elliptic-curve providers, a read-only FUSE
+implementation with plain and CryFS backings, and a placeholder virtual
+file generator. RSA providers, additional serializers, real path-driven
+generation, write support, and CryFS vault creation should be treated as
+future work unless implemented in the relevant modules. Self-mounting
+(`--source DIR --mountpoint DIR`) is implemented for the plain backing;
+for CryFS it is rejected.
 
-In particular, self-mounting the backing directory on itself requires
-all backing operations to use a pinned directory file descriptor
-(descriptor-relative access). Merely opening and storing a root
-descriptor is not enough if operations still resolve paths through the
-mountpoint.
+The CryFS backing has not been exercised in a real mount in the
+development container used so far (no `/dev/fuse`); the overlay and the
+plain backing are covered by tests that drive the same object API the
+FUSE backend uses.
+
+Self-mounting the backing directory on itself
+(`--source DIR --mountpoint DIR`) works for the plain backing because every
+one of its operations goes through a directory descriptor opened before the
+mount. Merely storing such a descriptor would not be enough if any operation
+still resolved paths through the mountpoint, and `tests/backing.rs` guards
+against that.
 
 See [DESIGN.md](doc/DESIGN.md) for subsystem boundaries, request flow, FUSE
 behavior, and implementation considerations.

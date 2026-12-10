@@ -30,11 +30,11 @@ FUSE must not implement cryptographic algorithms.
           |                    |
        hdmaster               fuse
           |                    |
-          |              FUSE filesystem
+          |         rustfs Device (FUSE)
           |                    |
           |        +-----------+-----------+
           |        |                       |
-          |   BackingStore            Virtual policy
+          |   Backing device         Virtual policy
           |        |                       |
           |        +-----------+-----------+
           |                    |
@@ -149,25 +149,57 @@ augmented with generated virtual files.
   -----------------------------------------------------------------------
   Module                              Responsibility
   ----------------------------------- -----------------------------------
-  `backing.rs`                        Access to the underlying directory
-                                      tree
+  `backing/store.rs`                  Descriptor-relative access to a
+                                      plain directory tree
 
-  `fs.rs`                             FUSE callbacks and filesystem
-                                      behavior
+  `backing/plain.rs`                  `rustfs` device over a directory
+
+  `backing/cryfs.rs`                  CryFS vault to `CryDevice`, and
+                                      the CryFS mount lifecycle
+
+  `overlay/`                          `HdMasterDevice<B>` decorator:
+                                      virtual files on any device
 
   `generator.rs`                      Generates bytes for virtual files
-
-  `inode.rs`                          Maps normalized paths to inode
-                                      numbers
 
   `policy.rs`                         Decides whether virtual files are
                                       exposed in a directory
 
-  `vfs.rs`                            VFS/session or filesystem
-                                      composition support
+  `virtual_file.rs`                   The reserved names `key` and `pub`
+
+  `cli.rs`                            Backing selection, validation and
+                                      mount lifecycle
   -----------------------------------------------------------------------
 
-The executable entry point is `src/bin/fuse.rs`.
+The executable entry points are `src/bin/fuse.rs` (mount only) and
+`src/bin/hdmaster.rs` (the `fuse` subcommand).
+
+FUSE itself is provided by CryFS's `rustfs` crate, which implements the
+`fuser` protocol and exposes an object-based `Device` interface.
+HDMaster implements that interface; it does not implement FUSE callbacks
+or inode numbering. Inodes, directory offsets, `lookup`, `getattr`,
+`open`, `read` and `readdir` consistency are therefore the backend's
+responsibility, driven by the objects described below.
+
+### Backing modes
+
+Two backing implementations are selected at startup:
+
+-   **plain** --- a `PlainDevice` over `BackingStore`, which resolves
+    every path relative to a directory descriptor opened before the
+    mount, so a rename of the backing root does not break the mount;
+-   **cryfs** --- the vault's `cryfs.config` is loaded (read-only), the
+    encrypted and integrity-checked block store stack is built with
+    `cryfs_cli_utils::setup_blockstore_stack`, a `CryDevice` is loaded
+    and sanity checked, and the device is passed to the overlay.
+
+Both are wrapped in the same `HdMasterDevice<B>`. The decorator is
+generic rather than a trait object because the `Device` interface uses
+generic associated types (`Dir<'a>`, `File<'a>`, ...) that cannot be
+erased into one `dyn Device`.
+
+CryFS types stay confined to `backing/cryfs.rs`; core, providers, and
+serialization do not depend on them.
 
 ### Backing directory
 
@@ -217,31 +249,45 @@ across `lookup`, `getattr`, `open`, and `read`.
 
 ### Inodes and directory enumeration
 
-FUSE clients enumerate directories and then resolve entries. The
-implementation must keep `lookup`, `getattr`, `opendir`, `readdir`,
-`readdirplus`, `open`, and `read` consistent.
+Inode numbering, `.`/`..` handling, and directory offset consistency
+belong to the `rustfs` backend. HDMaster has to keep only one invariant
+in that area: the overlay's `entries()` and `lookup_child()` must agree
+about whether a name is virtual or backed, for every directory and for
+every policy decision.
 
-A path should map to a stable inode for the mount lifetime. `.` refers
-to the current directory; `..` refers to its parent, except at root
-where it refers to root. Directory offsets must be consistent across
-partial reads. Virtual entries must be included only when the policy
-exposes them.
+When the policy exposes virtual files in a directory, `entries()` drops
+backing entries named `key` or `pub` and appends the two virtual
+entries; `lookup_child()` answers those two names itself and delegates
+every other name. When the policy does not expose them, both operations
+delegate unchanged, so a backing file named `key` stays visible.
 
 ### Current behavior
 
 The current FUSE implementation is read-only: it lists and reads backing
 files and virtual output, while write operations are rejected. Helper
 methods in the backing layer do not imply that writable FUSE operations
-are currently supported.
+are currently supported. Both backings mount with `-o ro` and with
+`default_permissions`; the mount is never widened with
+`allow_other`/`allow_root`.
+
+The CryFS backing is opened in process: HDMaster builds CryFS's own
+encrypted block store stack and loads a `CryDevice` from the vault
+configuration. It never starts a `cryfs` process and never creates a
+second mount. See [CRYFS.md](CRYFS.md).
 
 ## 7. Self-mounting and pinned backing directory
 
-A target capability is mounting the FUSE view on the same directory used
-as the backing root, for example:
+The plain backing supports mounting the FUSE view on the same directory
+used as the backing root:
 
 ``` text
 backing directory: /home/user/project/src
 mountpoint:        /home/user/project/src
+```
+
+``` bash
+hdmaster fuse --backing plain --source /home/user/project/src \
+    --mountpoint /home/user/project/src
 ```
 
 This cannot safely rely on ordinary path resolution after the mount.
@@ -257,15 +303,25 @@ absolute paths through the mountpoint.
 
 ### Status
 
-The `BackingStore` has introduced a `root_fd` and opens the root
-directory during construction. That descriptor only solves the problem
-when metadata, file reads, directory enumeration, and other operations
-actually use it. If methods still call `fs::metadata(root.join(path))`
-or `File::open(root.join(path))`, they still resolve through the
-mountpoint.
+`BackingStore` opens the backing root before the mount and resolves
+metadata, directory enumeration, file reads, and symlink targets through
+that descriptor with the `*at` syscalls. It never rebuilds absolute paths
+through the mountpoint, so a mount over the backing root reads the
+directory that was opened, not the mount.
 
-Therefore self-mounting should be considered not implemented until
-descriptor-relative access is complete and tested.
+`--source DIR --mountpoint DIR` is accepted for `--backing plain`, and
+`tests/backing.rs` pins the property: after the root path is replaced by a
+different directory (what a mount over it looks like to path-based
+resolution), the store still lists and reads the original contents.
+
+A real self-mount has not been exercised end to end here, because the
+development container has no `/dev/fuse`. On a FUSE-capable machine the
+smoke test is to mount a directory over itself and read a file plus `key`
+through the mount.
+
+The CryFS backing does not support self-mounting and rejects it: CryFS
+resolves the vault directory by path for every block access, so a mount
+over the vault would read the decrypted view back as ciphertext.
 
 Descriptor-relative access should also enforce confinement: reject
 traversal outside the root, avoid following untrusted symlinks outside

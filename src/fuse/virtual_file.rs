@@ -1,5 +1,3 @@
-
-
 use std::ffi::OsStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +18,17 @@ impl VirtualFile {
     pub fn is_name(name: &OsStr) -> bool {
         Self::from_name(name).is_some()
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Key => "key",
+            Self::Pub => "pub",
+        }
+    }
 }
 
-
+impl std::fmt::Display for VirtualFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}

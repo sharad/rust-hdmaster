@@ -1,6 +1,3 @@
-
-
-
 use rust_hdmaster::serialize::save_node;
 use rust_hdmaster::{ChildIndex, DerivationPath, MasterSeed, NodeDeriver};
 
@@ -32,10 +29,7 @@ fn memory_and_file_are_same() {
     save_node(&p, &f).unwrap();
 
     let x = d
-        .derive_child_from_node_file(
-            &f,
-            &DerivationPath::from_str("0/0/1").unwrap(),
-        )
+        .derive_child_from_node_file(&f, &DerivationPath::from_str("0/0/1").unwrap())
         .unwrap();
 
     assert_eq!(m.private_key, x.private_key);
